@@ -546,7 +546,7 @@ def _render_page() -> str:
           videoId = parsed.searchParams.get("v") || "";
         } else {
           const parts = parsed.pathname.split("/").filter(Boolean);
-          if (["shorts", "embed"].includes(parts[0])) {
+          if (["shorts", "embed", "live"].includes(parts[0])) {
             videoId = parts[1] || "";
           }
         }
@@ -811,7 +811,7 @@ def _render_manifest() -> str:
 
 
 def _render_service_worker() -> str:
-    return """const CACHE_NAME = "youtube-translator-v5";
+    return """const CACHE_NAME = "youtube-translator-v6";
 const APP_SHELL = ["/", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {

@@ -31,9 +31,7 @@ def extract_video_id(url: str) -> str:
         candidate = parsed.path.lstrip("/").split("/")[0]
     elif parsed.path == "/watch":
         candidate = parse_qs(parsed.query).get("v", [""])[0]
-    elif parsed.path.startswith("/shorts/"):
-        candidate = parsed.path.split("/")[2]
-    elif parsed.path.startswith("/embed/"):
+    elif parsed.path.startswith(("/shorts/", "/embed/", "/live/")):
         candidate = parsed.path.split("/")[2]
     else:
         raise ValidationError("현재는 일반 YouTube 영상 링크만 지원합니다.")
