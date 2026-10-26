@@ -5,6 +5,7 @@ from pathlib import Path
 
 from youtube_translator_desktop.models import GenerationResult
 
+from .errors import TranslationError
 from .markdown_exporter_v2 import MarkdownExporter
 from .openai_translator import OpenAITranslator
 from .original_markdown_builder import OriginalMarkdownBuilder
@@ -30,12 +31,10 @@ class GenerationPipeline:
         warnings: list[str] = []
         conversion_source = download_result
         if self.openai_translator and self.openai_translator.is_enabled():
-            try:
-                translated_result = self.openai_translator.translate(download_result, output_dir, self.vtt_converter)
-                if translated_result:
-                    conversion_source = translated_result
-            except Exception as exc:
-                warnings.append(f"OpenAI translation skipped: {exc}")
+            translated_result = self.openai_translator.translate(download_result, output_dir, self.vtt_converter)
+            if translated_result is None:
+                raise TranslationError("한국어 번역 결과를 생성하지 못했습니다. 다시 시도해 주세요.")
+            conversion_source = translated_result
 
         subtitle_document = self.vtt_converter.convert(conversion_source)
         subtitle_document = self.postprocessor.process(subtitle_document)

@@ -642,8 +642,8 @@ def _render_page() -> str:
       const defaultIndex = (renderer.audioTracks || [])
         .map((audioTrack) => audioTrack.defaultCaptionTrackIndex)
         .find((index) => Number.isInteger(index) && tracks[index]);
-      const track = sourceTrack
-        || englishTrack
+      const track = englishTrack
+        || sourceTrack
         || tracks[defaultIndex]
         || tracks.find((candidate) => candidate.kind !== "asr")
         || tracks[0];
@@ -811,7 +811,7 @@ def _render_manifest() -> str:
 
 
 def _render_service_worker() -> str:
-    return """const CACHE_NAME = "youtube-translator-v6";
+    return """const CACHE_NAME = "youtube-translator-v7";
 const APP_SHELL = ["/", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {
