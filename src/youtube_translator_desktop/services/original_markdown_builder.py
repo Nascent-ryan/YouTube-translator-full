@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-from .dialogue import SourceTranscript, dialogue_paragraphs
+from .dialogue import SourceTranscript, dialogue_paragraphs, participant_metadata
 from .subtitle_downloader_v3 import DownloadResult
 from .vtt_converter_v11 import VttConverter
 
@@ -16,7 +16,8 @@ class OriginalMarkdownBuilder:
         if english_vtt is None:
             return None
 
-        segments = source.segments if source and source.path == english_vtt else converter.merge_segments(
+        aligned = source if source and source.path == english_vtt else None
+        segments = aligned.segments if aligned else converter.merge_segments(
             converter.parse_segments(english_vtt.read_text(encoding="utf-8"))
         )
         if not segments:
@@ -30,6 +31,7 @@ class OriginalMarkdownBuilder:
             paragraphs = self._group_paragraphs([segment.text for segment in segments])
         metadata = download_result.metadata
         title = metadata.title or f"YouTube Video ({metadata.video_id})"
+        participants = participant_metadata(aligned.participants, "Interviewer(s)", "Interviewee(s)") if aligned else ""
 
         body = "\n\n".join(paragraphs)
         return f"""# {title} (English Original)
@@ -37,7 +39,7 @@ class OriginalMarkdownBuilder:
 ## Video Info
 - Link: {metadata.url}
 - Video ID: {metadata.video_id}
-- Channel: {metadata.channel_name or "Unknown"}
+- Channel: {metadata.channel_name or "Unknown"}{participants}
 - Subtitle File: {english_vtt.name}
 
 ## English Transcript

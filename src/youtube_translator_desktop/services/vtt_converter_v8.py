@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from youtube_translator_desktop.models import SubtitleDocument
 
+from .dialogue import participant_metadata
 from .subtitle_downloader_v3 import DownloadResult
 from .vtt_converter_v5 import TopicBlock, VttConverter as BaseVttConverter
 
@@ -41,6 +42,7 @@ class VttConverter(BaseVttConverter):
     ) -> str:
         metadata = download_result.metadata
         title = metadata.title or f"YouTube Video ({metadata.video_id})"
+        participants = participant_metadata(metadata.interview_participants, "진행자", "인터뷰이")
         topic_body = "\n\n".join(
             self._render_topic_section(section, index + 1)
             for index, section in enumerate(topic_sections)
@@ -51,7 +53,7 @@ class VttConverter(BaseVttConverter):
 ## 영상 정보
 - 링크: {metadata.url}
 - 영상 ID: {metadata.video_id}
-- 채널명: {metadata.channel_name or "정보 없음"}
+- 채널명: {metadata.channel_name or "정보 없음"}{participants}
 - 출력 기준: 한국어 번역 문단 정리
 - 사용 자막 파일: {download_result.vtt_path.name}
 - 문단 수: {sum(len(section.paragraphs) for section in topic_sections)}

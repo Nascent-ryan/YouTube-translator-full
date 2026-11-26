@@ -5,6 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from youtube_translator_desktop.config import AppConfig
+from youtube_translator_desktop.models import VideoMetadata
 from youtube_translator_desktop.services.dialogue import prepare_transcript
 from youtube_translator_desktop.services.openai_translator import OpenAITranslator
 from youtube_translator_desktop.services.vtt_converter_v13 import VttConverter
@@ -33,8 +34,9 @@ def _classifications():
             {"start": 5, "role": "interviewer"},
         ],
         "identities": [
-            {"role": "interviewer", "label": "Alex Rivera", "evidence": "I'm Alex Rivera."},
-            {"role": "interviewee", "label": "operations director", "evidence": "I'm the operations director."},
+            {"role": "interviewer", "label": "Alex Rivera", "evidence": "I'm Alex Rivera.", "source": "transcript"},
+            {"role": "interviewee", "label": "operations director", "evidence": "I'm the operations director.",
+             "source": "transcript"},
         ],
     }
 
@@ -49,6 +51,9 @@ def test_web_exports_the_same_dialogue_in_both_files(tmp_path):
         if output_format["name"] == "youtube_speaker_attribution":
             assert output_format["strict"] is True
             assert request["fragments"][2]["text"] == "I'm the operations director."
+            assert request["video"] == {
+                "title": "Interview", "channel": "Event Channel", "description": "A conversation about operations.",
+            }
             payload = _classifications()
         else:
             korean = [
@@ -70,6 +75,7 @@ def test_web_exports_the_same_dialogue_in_both_files(tmp_path):
         response = client.post("/api/convert-vtt", json={
             "url": "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
             "video_id": "dQw4w9WgXcQ", "title": "Interview", "language_code": "en", "vtt_text": INTERVIEW,
+            "channel": "Event Channel", "description": "A conversation about operations.",
         })
         assert response.status_code == 200, response.text
         result = response.json()
@@ -84,6 +90,8 @@ def test_web_exports_the_same_dialogue_in_both_files(tmp_path):
     assert "**operations director**\n\n저는 운영 책임자입니다. 사용자에게 지역 데이터센터가 필요했습니다." in korean
     assert "**operations director**\n\nI'm the operations director. Our users" in original
     assert "**Alex Rivera**\n\nYes. What have you learned?" in original
+    assert "- 진행자: Alex Rivera\n- 인터뷰이: operations director" in korean
+    assert "- Interviewer(s): Alex Rivera\n- Interviewee(s): operations director" in original
     assert '<div class="speaker">Alex Rivera</div>' in result["rendered_html"]
     assert result["warnings"] is None
     assert formats == ["youtube_speaker_attribution", "youtube_subtitle_translation"]
@@ -106,8 +114,8 @@ def test_unverified_names_and_unknown_spans_do_not_get_invented_labels(tmp_path)
     payload = _classifications()
     payload["turns"].insert(2, {"start": 4, "role": "unknown"})
     payload["identities"] = [
-        {"role": "interviewer", "label": "John Doe", "evidence": "I'm John Doe."},
-        {"role": "interviewee", "label": "Alex Rivera", "evidence": "Alex Rivera"},
+        {"role": "interviewer", "label": "John Doe", "evidence": "I'm John Doe.", "source": "transcript"},
+        {"role": "interviewee", "label": "Alex Rivera", "evidence": "Alex Rivera", "source": "transcript"},
     ]
     source = prepare_transcript(path, VttConverter(), lambda _: payload)
 
@@ -151,3 +159,65 @@ def test_role_and_nearby_transcript_carry_over_between_windows(tmp_path):
     assert requests[1]["fragments"][0]["id"] == 108
     assert source.segments[-1].speaker == "Interviewee"
     assert source.segments[-1].text.endswith("Fragment number 121.")
+
+
+def _event_transcript(tmp_path):
+    path = tmp_path / "event.en.vtt"
+    utterances = ["How is the trip?", "Thanks, Pat. It went well.", "Morgan here. What did you see?", "Is the team well?"]
+    cues = [f"00:00:{index:02d}.000 --> 00:00:{index:02d}.900\n{text}\n\n" for index, text in enumerate(utterances)]
+    path.write_text("WEBVTT\n\n" + "".join(cues), encoding="utf-8")
+    return path
+
+
+def test_metadata_names_a_guest_and_two_hosts_without_naming_the_uploader(tmp_path):
+    metadata = VideoMetadata(
+        video_id="sample00001", url="https://youtu.be/sample00001", title="Dana Lee (Full New Interview)",
+        channel_name="Taylor Chen Archive",
+        description="Interview hosted by Pat Lee and Morgan Cruz during the summit.",
+    )
+    payload = {
+        "is_interview": True,
+        "shared_roles": ["interviewer"],
+        "turns": [
+            {"start": 0, "role": "interviewer", "label": "Pat Lee"},
+            {"start": 1, "role": "interviewee", "label": "Dana Lee"},
+            {"start": 3, "role": "interviewer", "label": "Morgan Cruz"},
+            {"start": 5, "role": "interviewer", "label": "Taylor Chen"},
+        ],
+        "identities": [
+            {"role": "interviewee", "label": "Dana Lee", "evidence": "Dana Lee (Full New Interview)", "source": "title"},
+            {"role": "interviewer", "label": "Pat Lee", "evidence": "hosted by Pat Lee and Morgan Cruz",
+             "source": "description"},
+            {"role": "interviewer", "label": "Morgan Cruz", "evidence": "hosted by Pat Lee and Morgan Cruz",
+             "source": "description"},
+            {"role": "interviewer", "label": "Taylor Chen", "evidence": "Taylor Chen Archive", "source": "channel"},
+        ],
+    }
+
+    source = prepare_transcript(_event_transcript(tmp_path), VttConverter(), lambda _: payload, metadata=metadata)
+
+    assert [segment.speaker for segment in source.segments] == ["Pat Lee", "Dana Lee", "Morgan Cruz", "Interviewer"]
+    assert source.participants.interviewers == ("Pat Lee", "Morgan Cruz")
+    assert source.participants.interviewees == ("Dana Lee",)
+
+
+def test_shared_role_keeps_unidentified_turn_generic_even_if_one_host_is_known(tmp_path):
+    metadata = VideoMetadata(video_id="sample00001", url="https://youtu.be/sample00001", title="Interview",
+                             description="Hosted by Pat Lee and a guest moderator.")
+    payload = {
+        "is_interview": True,
+        "shared_roles": ["interviewer"],
+        "turns": [
+            {"start": 0, "role": "interviewer", "label": "Pat Lee"},
+            {"start": 1, "role": "interviewee", "label": None},
+            {"start": 3, "role": "interviewer", "label": None},
+        ],
+        "identities": [
+            {"role": "interviewer", "label": "Pat Lee", "evidence": "Hosted by Pat Lee and a guest moderator.",
+             "source": "description"},
+        ],
+    }
+
+    source = prepare_transcript(_event_transcript(tmp_path), VttConverter(), lambda _: payload, metadata=metadata)
+
+    assert [segment.speaker for segment in source.segments] == ["Pat Lee", "Interviewee", "Interviewer"]

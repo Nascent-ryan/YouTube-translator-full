@@ -1,5 +1,6 @@
 from pathlib import Path
 
+from youtube_translator_desktop.models import MAX_VIDEO_DESCRIPTION_CHARS
 from youtube_translator_desktop.services.subtitle_downloader_v3 import SubtitleDownloader
 
 
@@ -39,6 +40,16 @@ def test_subtitle_downloader_requests_original_auto_caption() -> None:
     downloader = SubtitleDownloader()
 
     assert ".*-orig" in downloader.subtitle_languages
+
+
+def test_metadata_preserves_the_video_description_within_prompt_budget() -> None:
+    description = "An interview led by the event moderators. " * 200
+    metadata = SubtitleDownloader()._metadata_from_payload(
+        {"title": "Guest interview", "channel": "Archive", "description": description},
+        "https://www.youtube.com/watch?v=dQw4w9WgXcQ", "dQw4w9WgXcQ",
+    )
+
+    assert metadata.description == description[:MAX_VIDEO_DESCRIPTION_CHARS]
 
 
 def test_rate_limit_error_is_not_reported_as_missing_subtitles() -> None:

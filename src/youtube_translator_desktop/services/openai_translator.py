@@ -6,8 +6,6 @@ from html import escape
 from pathlib import Path
 from typing import Any
 
-from youtube_translator_desktop.models import VideoMetadata
-
 from .dialogue import INTERVIEW_INSTRUCTIONS, INTERVIEW_SCHEMA, SourceTranscript, prepare_transcript
 from .errors import TranslationError
 from .subtitle_downloader_v3 import DownloadResult
@@ -67,14 +65,14 @@ class OpenAITranslator:
         if source_path is None:
             raise TranslationError("한국어로 번역할 자막 파일을 찾지 못했습니다.")
 
-        source = prepare_transcript(source_path, converter, self._classify_dialogue)
+        source = prepare_transcript(source_path, converter, self._classify_dialogue, metadata=download_result.metadata)
         segments = source.segments
         if not segments:
             raise TranslationError("한국어로 번역할 자막 내용이 없습니다.")
 
         translated_texts = self._translate_batches([segment.text for segment in segments])
         translated_vtt = self._write_translated_vtt(download_result, output_dir, segments, translated_texts)
-        metadata = self._translated_metadata(download_result.metadata)
+        metadata = replace(download_result.metadata, language_code="openai-ko", interview_participants=source.participants)
         related_paths = [translated_vtt, *download_result.related_vtt_paths]
         subtitles = DownloadResult(metadata=metadata, vtt_path=translated_vtt, related_vtt_paths=related_paths)
         return TranslationResult(subtitles, source)
@@ -335,6 +333,3 @@ class OpenAITranslator:
 
         path.write_text("\n".join(lines), encoding="utf-8")
         return path
-
-    def _translated_metadata(self, metadata: VideoMetadata) -> VideoMetadata:
-        return replace(metadata, language_code="openai-ko")

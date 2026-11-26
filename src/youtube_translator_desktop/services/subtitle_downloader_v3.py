@@ -10,7 +10,7 @@ from urllib.error import URLError
 from urllib.parse import quote_plus, urlparse
 from urllib.request import urlopen
 
-from youtube_translator_desktop.models import VideoMetadata
+from youtube_translator_desktop.models import MAX_VIDEO_DESCRIPTION_CHARS, VideoMetadata
 
 from .errors import TranscriptError
 from .url_utils import extract_video_id
@@ -180,12 +180,14 @@ class SubtitleDownloader:
         return self._metadata_from_payload(payload, url, video_id)
 
     def _metadata_from_payload(self, payload: dict, url: str, video_id: str) -> VideoMetadata:
+        description = payload.get("description")
         return VideoMetadata(
             video_id=video_id,
             url=url,
             title=payload.get("title") or f"YouTube Video ({video_id})",
             channel_name=payload.get("channel") or payload.get("uploader"),
             language_code=self._infer_language(payload),
+            description=description.strip()[:MAX_VIDEO_DESCRIPTION_CHARS] if isinstance(description, str) else None,
         )
 
     def _fetch_info_payload(self, yt_dlp: list[str], url: str) -> tuple[dict | None, str]:

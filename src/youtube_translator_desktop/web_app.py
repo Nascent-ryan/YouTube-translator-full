@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse, HTMLResponse, Response
 from pydantic import BaseModel, Field
 
 from .config import AppConfig
-from .models import GenerationResult, VideoMetadata
+from .models import MAX_VIDEO_DESCRIPTION_CHARS, GenerationResult, VideoMetadata
 from .services.errors import AppError
 from .services.markdown_exporter_v2 import MarkdownExporter
 from .services.openai_translator import OpenAITranslator
@@ -34,6 +34,7 @@ class BrowserVttRequest(BaseModel):
     video_id: str = Field(min_length=11, max_length=11)
     title: str = Field(max_length=500)
     channel: str | None = Field(default=None, max_length=300)
+    description: str | None = Field(default=None, max_length=MAX_VIDEO_DESCRIPTION_CHARS)
     language_code: str | None = Field(default=None, max_length=50)
     vtt_text: str = Field(min_length=1, max_length=MAX_VTT_CHARS)
 
@@ -114,6 +115,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             "url": source.metadata.url,
             "title": source.metadata.title,
             "channel": source.metadata.channel_name,
+            "description": source.metadata.description,
             "language_code": source.metadata.language_code,
             "subtitle_url": source.subtitle_url,
             "subtitle_format": source.subtitle_format,
@@ -142,6 +144,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                     url=request.url,
                     title=request.title.strip() or f"YouTube Video ({video_id})",
                     channel_name=(request.channel or "").strip() or None,
+                    description=(request.description or "").strip() or None,
                     language_code=request.language_code,
                 ),
                 vtt_path=vtt_path,
@@ -660,11 +663,15 @@ def _render_page() -> str:
       subtitleUrl.searchParams.set("fmt", "vtt");
 
       const details = player.videoDetails || {};
+      const description = player.microformat?.playerMicroformatRenderer?.description;
+      const descriptionText = details.shortDescription || description?.simpleText
+        || description?.runs?.map((run) => run.text || "").join("") || "";
       return {
         video_id: videoId,
         url: `https://www.youtube.com/watch?v=${videoId}`,
         title: details.title || `YouTube Video (${videoId})`,
         channel: details.author || null,
+        description: String(descriptionText).trim().slice(0, 4000) || null,
         language_code: track.languageCode || null,
         subtitle_url: subtitleUrl.toString(),
         subtitle_format: "vtt",
@@ -742,6 +749,7 @@ def _render_page() -> str:
           video_id: source.video_id,
           title: source.title,
           channel: source.channel,
+          description: source.description,
           language_code: source.language_code,
           vtt_text: vttText,
         });
@@ -811,7 +819,7 @@ def _render_manifest() -> str:
 
 
 def _render_service_worker() -> str:
-    return """const CACHE_NAME = "youtube-translator-v7";
+    return """const CACHE_NAME = "youtube-translator-v8";
 const APP_SHELL = ["/", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {

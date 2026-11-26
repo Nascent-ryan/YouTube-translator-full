@@ -23,7 +23,7 @@ def test_web_app_exposes_pwa_assets() -> None:
 
     sw_response = client.get("/sw.js")
     assert sw_response.status_code == 200
-    assert 'CACHE_NAME = "youtube-translator-v7"' in sw_response.text
+    assert 'CACHE_NAME = "youtube-translator-v8"' in sw_response.text
     assert 'addEventListener("fetch"' in sw_response.text
     assert "cached || networkResponse" in sw_response.text
     assert "event.waitUntil(networkResponse" in sw_response.text
@@ -35,6 +35,8 @@ def test_web_app_exposes_pwa_assets() -> None:
     assert "const track = englishTrack" in home_response.text
     assert '["shorts", "embed", "live"]' in home_response.text
     assert 'postJson("/api/convert-vtt"' in home_response.text
+    assert "details.shortDescription" in home_response.text
+    assert "description: source.description" in home_response.text
 
     icon_response = client.get("/icon.svg")
     assert icon_response.status_code == 200
@@ -50,6 +52,7 @@ def test_prepare_returns_browser_download_source(monkeypatch, tmp_path) -> None:
                 title="Sample video",
                 channel_name="Sample channel",
                 language_code="en-US",
+                description="A sample interview description.",
             ),
             subtitle_url="https://www.youtube.com/api/timedtext?fmt=vtt",
             subtitle_format="vtt",
@@ -64,6 +67,7 @@ def test_prepare_returns_browser_download_source(monkeypatch, tmp_path) -> None:
     assert response.status_code == 200
     assert response.json()["subtitle_format"] == "vtt"
     assert response.json()["language_code"] == "en-US"
+    assert response.json()["description"] == "A sample interview description."
     assert response.headers["cache-control"] == "no-store"
 
 

@@ -58,6 +58,8 @@ class PostProcessor:
         return "\n".join(self._to_note_style(line) for line in plain_text.splitlines() if line.strip())
 
     def _clean_bullet(self, line: str) -> str:
+        if line.startswith(("- 진행자:", "- 인터뷰이:")):
+            return line
         if line.startswith("- 링크:") or line.startswith("- 영상 ID:") or line.startswith("- 채널:") or line.startswith("- 출력 기준:") or line.startswith("- 사용 자막 파일:") or line.startswith("- 발화 수:"):
             return line
         if line.startswith("- \""):
