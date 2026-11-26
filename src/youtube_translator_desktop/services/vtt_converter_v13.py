@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .dialogue import SENTENCE_END, dialogue_paragraphs
 from .vtt_converter_v12 import VttConverter as BaseVttConverter
+from .vtt_converter_v5 import DialogueTurn, TopicBlock, VttSegment
 
 
 CORE_NOUN_LABELS = {
@@ -78,6 +80,33 @@ BAD_TITLE_SUFFIXES = (
 
 @dataclass(slots=True)
 class VttConverter(BaseVttConverter):
+    def _build_turns(
+        self, translated_segments: list[VttSegment], original_segments: list[VttSegment]
+    ) -> list[DialogueTurn]:
+        return [DialogueTurn(segment.speaker or "", segment.text) for segment in translated_segments]
+
+    def _group_topics(self, turns: list[DialogueTurn]) -> list[TopicBlock]:
+        blocks = super(VttConverter, self)._group_topics(turns)
+        if not any(turn.speaker for turn in turns):
+            return blocks
+
+        combined: list[TopicBlock] = []
+        for block in blocks:
+            previous = combined[-1].turns[-1] if combined else None
+            if previous and previous.speaker == block.turns[0].speaker and not SENTENCE_END.search(previous.text):
+                joined = combined[-1].turns + block.turns
+                combined[-1] = TopicBlock(self._make_topic_title(joined), joined)
+            else:
+                combined.append(block)
+        return combined
+
+    def _group_paragraphs(self, block: TopicBlock) -> list[str]:
+        if not any(turn.speaker for turn in block.turns):
+            return super(VttConverter, self)._group_paragraphs(block)
+        return dialogue_paragraphs(
+            [(turn.speaker or None, turn.text) for turn in block.turns], self._group_texts
+        )
+
     def _finalize_title(self, block, seen_titles: dict[str, int]) -> str:
         title = self._force_core_title(block) or self._build_noun_title(block)
         if self._is_bad_title(title):

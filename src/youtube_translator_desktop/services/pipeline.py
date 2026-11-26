@@ -30,16 +30,20 @@ class GenerationPipeline:
     def run_download_result(self, download_result: DownloadResult, output_dir: Path) -> GenerationResult:
         warnings: list[str] = []
         conversion_source = download_result
+        source = None
         if self.openai_translator and self.openai_translator.is_enabled():
             translated_result = self.openai_translator.translate(download_result, output_dir, self.vtt_converter)
             if translated_result is None:
                 raise TranslationError("한국어 번역 결과를 생성하지 못했습니다. 다시 시도해 주세요.")
-            conversion_source = translated_result
+            conversion_source = translated_result.subtitles
+            source = translated_result.source
+            if source.analysis_failed:
+                warnings.append("일부 구간은 화자를 판별하지 못해 화자 표기 없이 제공함")
 
         subtitle_document = self.vtt_converter.convert(conversion_source)
         subtitle_document = self.postprocessor.process(subtitle_document)
         output_path, markdown_text = self.markdown_exporter.export(subtitle_document, output_dir)
-        original_markdown_text = self.original_markdown_builder.build(download_result, self.vtt_converter)
+        original_markdown_text = self.original_markdown_builder.build(download_result, self.vtt_converter, source)
         original_output_path = None
         if original_markdown_text:
             original_output_path = self.markdown_exporter.export_named(

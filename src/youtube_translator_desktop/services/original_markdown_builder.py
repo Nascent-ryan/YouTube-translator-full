@@ -2,24 +2,32 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from .dialogue import SourceTranscript, dialogue_paragraphs
 from .subtitle_downloader_v3 import DownloadResult
 from .vtt_converter_v11 import VttConverter
 
 
 @dataclass(slots=True)
 class OriginalMarkdownBuilder:
-    def build(self, download_result: DownloadResult, converter: VttConverter) -> str | None:
+    def build(
+        self, download_result: DownloadResult, converter: VttConverter, source: SourceTranscript | None = None
+    ) -> str | None:
         english_vtt = self._find_english_vtt(download_result)
         if english_vtt is None:
             return None
 
-        segments = converter.merge_segments(
+        segments = source.segments if source and source.path == english_vtt else converter.merge_segments(
             converter.parse_segments(english_vtt.read_text(encoding="utf-8"))
         )
         if not segments:
             return None
 
-        paragraphs = self._group_paragraphs([segment.text for segment in segments])
+        if any(segment.speaker for segment in segments):
+            paragraphs = dialogue_paragraphs(
+                [(segment.speaker, segment.text) for segment in segments], self._group_paragraphs
+            )
+        else:
+            paragraphs = self._group_paragraphs([segment.text for segment in segments])
         metadata = download_result.metadata
         title = metadata.title or f"YouTube Video ({metadata.video_id})"
 
@@ -38,7 +46,8 @@ class OriginalMarkdownBuilder:
 
     def _find_english_vtt(self, download_result: DownloadResult):
         for path in download_result.related_vtt_paths:
-            if ".en." in path.name or ".en-" in path.name or path.name.endswith(".en.vtt"):
+            name = path.name.lower()
+            if ".en." in name or ".en-" in name or name.endswith(".en.vtt"):
                 return path
         return None
 

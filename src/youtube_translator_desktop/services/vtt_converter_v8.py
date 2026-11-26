@@ -96,25 +96,28 @@ class VttConverter(BaseVttConverter):
         return blocks
 
     def _group_paragraphs(self, block: TopicBlock) -> list[str]:
-        if not block.turns:
+        return self._group_texts([turn.text for turn in block.turns])
+
+    def _group_texts(self, texts: list[str]) -> list[str]:
+        if not texts:
             return []
 
         paragraphs: list[str] = []
-        current_sentences: list[str] = [block.turns[0].text]
-        current_keywords = self._keywords(block.turns[0].text)
+        current_sentences: list[str] = [texts[0]]
+        current_keywords = self._keywords(texts[0])
 
-        for turn in block.turns[1:]:
-            turn_keywords = self._keywords(turn.text)
+        for text in texts[1:]:
+            turn_keywords = self._keywords(text)
             similarity = self._similarity(current_keywords, turn_keywords)
             paragraph_is_large = len(current_sentences) >= 3
             content_shift = similarity < 0.22 and len(current_sentences) >= 2
 
             if paragraph_is_large or content_shift:
                 paragraphs.append(" ".join(current_sentences).strip())
-                current_sentences = [turn.text]
+                current_sentences = [text]
                 current_keywords = turn_keywords
             else:
-                current_sentences.append(turn.text)
+                current_sentences.append(text)
                 current_keywords |= turn_keywords
 
         if current_sentences:

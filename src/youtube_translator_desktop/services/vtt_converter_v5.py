@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
+from html import unescape
 
 from youtube_translator_desktop.models import SubtitleDocument
 
@@ -12,6 +13,8 @@ TIMESTAMP_PATTERN = re.compile(
     r"^(?P<start>\d{2}:\d{2}:\d{2}\.\d{3})\s+-->\s+(?P<end>\d{2}:\d{2}:\d{2}\.\d{3})"
 )
 TAG_PATTERN = re.compile(r"<[^>]+>")
+VOICE_TAG_PATTERN = re.compile(r"<v(?:\.[^\s.>]+)*[ \t]+(?P<voice>[^>]+)>|</v>")
+SPEAKER_LABEL_PATTERN = re.compile(r"(?:[^\W_]|[ .&'’()/\-])+")
 NUMBER_PATTERN = re.compile(r"\d")
 KEYWORD_PATTERN = re.compile(r"[가-힣A-Za-z0-9-]{3,}")
 PARTICLE_SUFFIXES = (
@@ -167,6 +170,14 @@ class VttSegment:
     start: str
     end: str
     text: str
+    speaker: str | None = None
+
+
+def normalize_speaker_label(label: str) -> str | None:
+    label = " ".join(label.split())
+    if 0 < len(label) <= 80 and SPEAKER_LABEL_PATTERN.fullmatch(label) and any(c.isalpha() for c in label):
+        return label
+    return None
 
 
 @dataclass(slots=True)
@@ -214,62 +225,61 @@ class VttConverter:
         )
 
     def parse_segments(self, raw_text: str) -> list[VttSegment]:
-        lines = [line.rstrip("\ufeff") for line in raw_text.splitlines()]
         segments: list[VttSegment] = []
         current_timestamp: tuple[str, str] | None = None
         current_lines: list[str] = []
 
-        for line in lines:
+        def flush_cue() -> None:
+            if current_timestamp and current_lines:
+                segments.extend(self._parse_cue(*current_timestamp, " ".join(current_lines)))
+            current_lines.clear()
+
+        for line in raw_text.lstrip("\ufeff").splitlines():
             stripped = line.strip()
             if not stripped or stripped == "WEBVTT":
-                if current_timestamp and current_lines:
-                    segments.append(
-                        VttSegment(
-                            start=current_timestamp[0],
-                            end=current_timestamp[1],
-                            text=self._clean_text(" ".join(current_lines)),
-                        )
-                    )
+                flush_cue()
                 current_timestamp = None
-                current_lines = []
                 continue
 
             timestamp_match = TIMESTAMP_PATTERN.match(stripped)
             if timestamp_match:
-                if current_timestamp and current_lines:
-                    segments.append(
-                        VttSegment(
-                            start=current_timestamp[0],
-                            end=current_timestamp[1],
-                            text=self._clean_text(" ".join(current_lines)),
-                        )
-                    )
+                flush_cue()
                 current_timestamp = (timestamp_match.group("start"), timestamp_match.group("end"))
-                current_lines = []
                 continue
 
             if current_timestamp and not stripped.isdigit():
                 current_lines.append(stripped)
 
-        if current_timestamp and current_lines:
-            segments.append(
-                VttSegment(
-                    start=current_timestamp[0],
-                    end=current_timestamp[1],
-                    text=self._clean_text(" ".join(current_lines)),
-                )
-            )
+        flush_cue()
+        return segments
 
-        return [segment for segment in segments if segment.text]
+    def _parse_cue(self, start: str, end: str, text: str) -> list[VttSegment]:
+        segments: list[VttSegment] = []
+        speaker = None
+        offset = 0
+        for tag in VOICE_TAG_PATTERN.finditer(text):
+            spoken = self._clean_text(text[offset:tag.start()])
+            if spoken:
+                segments.append(VttSegment(start, end, spoken, speaker))
+            voice = tag.group("voice")
+            speaker = normalize_speaker_label(unescape(voice)) if voice else None
+            offset = tag.end()
+        spoken = self._clean_text(text[offset:])
+        if spoken:
+            segments.append(VttSegment(start, end, spoken, speaker))
+        return segments
 
-    def merge_segments(self, segments: list[VttSegment]) -> list[VttSegment]:
+    def merge_segments(self, segments: list[VttSegment], *, deduplicate: bool = True) -> list[VttSegment]:
         if not segments:
             return []
 
         merged: list[VttSegment] = [segments[0]]
         for segment in segments[1:]:
             previous = merged[-1]
-            current_text = self._remove_overlap(previous.text, segment.text)
+            if segment.speaker != previous.speaker:
+                merged.append(segment)
+                continue
+            current_text = self._remove_overlap(previous.text, segment.text) if deduplicate else segment.text
             if not current_text:
                 continue
 
@@ -278,9 +288,10 @@ class VttConverter:
                     start=previous.start,
                     end=segment.end,
                     text=f"{previous.text} {current_text}".strip(),
+                    speaker=segment.speaker,
                 )
             else:
-                merged.append(VttSegment(start=segment.start, end=segment.end, text=current_text))
+                merged.append(VttSegment(segment.start, segment.end, current_text, segment.speaker))
         return merged
 
     def render_markdown(
@@ -540,7 +551,7 @@ class VttConverter:
 
     def _clean_text(self, text: str) -> str:
         text = TAG_PATTERN.sub("", text)
-        text = text.replace("&nbsp;", " ").replace("&amp;", "&")
+        text = unescape(text)
         text = re.sub(r"\s+", " ", text).strip()
         text = self._dedupe_within_line(text)
         return self._collapse_repeated_phrases(text)

@@ -2,13 +2,16 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass, replace
+from html import escape
 from pathlib import Path
 from typing import Any
 
 from youtube_translator_desktop.models import VideoMetadata
 
+from .dialogue import INTERVIEW_INSTRUCTIONS, INTERVIEW_SCHEMA, SourceTranscript, prepare_transcript
 from .errors import TranslationError
 from .subtitle_downloader_v3 import DownloadResult
+from .vtt_converter_v5 import VttConverter, VttSegment
 
 
 TRANSLATION_SCHEMA = {
@@ -37,6 +40,12 @@ class _RetryableBatchError(TranslationError):
 
 
 @dataclass(slots=True)
+class TranslationResult:
+    subtitles: DownloadResult
+    source: SourceTranscript
+
+
+@dataclass(slots=True)
 class OpenAITranslator:
     api_key: str | None
     model: str = "gpt-5-mini"
@@ -48,7 +57,9 @@ class OpenAITranslator:
     def is_enabled(self) -> bool:
         return bool(self.api_key)
 
-    def translate(self, download_result: DownloadResult, output_dir: Path, converter: Any) -> DownloadResult | None:
+    def translate(
+        self, download_result: DownloadResult, output_dir: Path, converter: VttConverter
+    ) -> TranslationResult | None:
         if not self.is_enabled():
             return None
 
@@ -56,8 +67,8 @@ class OpenAITranslator:
         if source_path is None:
             raise TranslationError("한국어로 번역할 자막 파일을 찾지 못했습니다.")
 
-        raw_segments = converter.parse_segments(source_path.read_text(encoding="utf-8"))
-        segments = converter.merge_segments(raw_segments)
+        source = prepare_transcript(source_path, converter, self._classify_dialogue)
+        segments = source.segments
         if not segments:
             raise TranslationError("한국어로 번역할 자막 내용이 없습니다.")
 
@@ -65,7 +76,31 @@ class OpenAITranslator:
         translated_vtt = self._write_translated_vtt(download_result, output_dir, segments, translated_texts)
         metadata = self._translated_metadata(download_result.metadata)
         related_paths = [translated_vtt, *download_result.related_vtt_paths]
-        return DownloadResult(metadata=metadata, vtt_path=translated_vtt, related_vtt_paths=related_paths)
+        subtitles = DownloadResult(metadata=metadata, vtt_path=translated_vtt, related_vtt_paths=related_paths)
+        return TranslationResult(subtitles, source)
+
+    def _classify_dialogue(self, window: dict[str, Any]) -> Any:
+        try:
+            response = self._get_client().responses.create(
+                model=self.model,
+                input=[
+                    {"role": "system", "content": INTERVIEW_INSTRUCTIONS},
+                    {"role": "user", "content": json.dumps(window, ensure_ascii=False)},
+                ],
+                text={"format": {
+                    "type": "json_schema", "name": "youtube_speaker_attribution",
+                    "schema": INTERVIEW_SCHEMA, "strict": True,
+                }},
+                max_output_tokens=4500,
+                store=False,
+            )
+            if (self._field(response, "status") not in (None, "completed")
+                    or self._field(response, "error") or self._has_refusal(response)):
+                return None
+            return json.loads(self._field(response, "output_text", "") or "")
+        except Exception:
+            # Speaker inference is optional; keep the full translation if it fails.
+            return None
 
     def _translate_batches(self, texts: list[str]) -> list[str]:
         translated: list[str] = []
@@ -281,7 +316,7 @@ class OpenAITranslator:
         self,
         download_result: DownloadResult,
         output_dir: Path,
-        segments: list[Any],
+        segments: list[VttSegment],
         translated_texts: list[str],
     ) -> Path:
         work_dir = output_dir / "downloads"
@@ -292,7 +327,10 @@ class OpenAITranslator:
         for index, (segment, text) in enumerate(zip(segments, translated_texts), start=1):
             lines.append(str(index))
             lines.append(f"{segment.start} --> {segment.end}")
-            lines.append(text.replace("\n", " ").strip())
+            spoken = escape(" ".join(text.splitlines()).strip(), quote=False)
+            if segment.speaker:
+                spoken = f"<v {escape(segment.speaker, quote=False)}>{spoken}</v>"
+            lines.append(spoken)
             lines.append("")
 
         path.write_text("\n".join(lines), encoding="utf-8")
