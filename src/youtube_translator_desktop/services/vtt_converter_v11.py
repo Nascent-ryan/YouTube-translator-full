@@ -30,7 +30,7 @@ EXTRA_FALLBACK_LABELS = {
 @dataclass(slots=True)
 class VttConverter(BaseVttConverter):
     def _is_bad_title(self, title: str) -> bool:
-        if super()._is_bad_title(title):
+        if super(VttConverter, self)._is_bad_title(title):
             return True
 
         words = title.replace("/", " ").split()
@@ -59,10 +59,10 @@ class VttConverter(BaseVttConverter):
                 return labels[0]
             return f"{labels[0]}{self._topic_joiner(labels[0])}{labels[1]}"
 
-        return super()._stable_fallback_title(block, exclude=exclude)
+        return super(VttConverter, self)._stable_fallback_title(block, exclude=exclude)
 
     def _looks_like_sentence_fragment(self, word: str) -> bool:
-        if super()._looks_like_sentence_fragment(word):
+        if super(VttConverter, self)._looks_like_sentence_fragment(word):
             return True
         if word in EXTRA_BAD_TITLE_TOKENS:
             return True

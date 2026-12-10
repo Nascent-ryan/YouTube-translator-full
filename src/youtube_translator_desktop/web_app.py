@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass
 from html import escape
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -51,6 +52,7 @@ def build_web_pipeline(config: AppConfig) -> GenerationPipeline:
         openai_translator = OpenAITranslator(
             api_key=config.openai_api_key,
             model=config.openai_model,
+            job_timeout_seconds=300,
         )
 
     return GenerationPipeline(
@@ -92,7 +94,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         return Response(_render_icon_svg(), media_type="image/svg+xml")
 
     @app.post("/api/convert")
-    async def convert(request: ConvertRequest) -> dict[str, str | None]:
+    def convert(request: ConvertRequest) -> dict[str, str | None]:
         state: WebState = app.state.web_state
         try:
             result = state.pipeline.run(request.url.strip(), state.output_dir)
@@ -102,7 +104,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         return _serialize_result(result)
 
     @app.post("/api/prepare")
-    async def prepare(request: ConvertRequest, response: Response) -> dict[str, str | None]:
+    def prepare(request: ConvertRequest, response: Response) -> dict[str, str | None]:
         state: WebState = app.state.web_state
         try:
             source = state.pipeline.subtitle_downloader.prepare_browser_download(request.url.strip())
@@ -121,8 +123,7 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
             "subtitle_format": source.subtitle_format,
         }
 
-    @app.post("/api/convert-vtt")
-    async def convert_browser_vtt(request: BrowserVttRequest) -> dict[str, str | None]:
+    def run_browser_request(request: BrowserVttRequest, *, original_only: bool) -> dict[str, str | None]:
         state: WebState = app.state.web_state
         try:
             video_id = extract_video_id(request.url)
@@ -134,23 +135,31 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
                 raise HTTPException(status_code=400, detail="YouTube에서 받은 자막이 VTT 형식이 아닙니다.")
 
             language_code = _safe_language_code(request.language_code)
-            work_dir = state.output_dir / "downloads"
-            work_dir.mkdir(parents=True, exist_ok=True)
-            vtt_path = work_dir / f"{video_id}.{language_code}.browser.vtt"
-            vtt_path.write_text(normalized_vtt, encoding="utf-8")
-            download_result = DownloadResult(
-                metadata=VideoMetadata(
-                    video_id=video_id,
-                    url=request.url,
-                    title=request.title.strip() or f"YouTube Video ({video_id})",
-                    channel_name=(request.channel or "").strip() or None,
-                    description=(request.description or "").strip() or None,
-                    language_code=request.language_code,
-                ),
-                vtt_path=vtt_path,
-                related_vtt_paths=[vtt_path],
-            )
-            result = state.pipeline.run_download_result(download_result, state.output_dir)
+            with TemporaryDirectory(prefix="youtube-vtt-") as workspace:
+                vtt_path = Path(workspace) / f"{video_id}.{language_code}.browser.vtt"
+                vtt_path.write_text(normalized_vtt, encoding="utf-8")
+                download_result = DownloadResult(
+                    metadata=VideoMetadata(
+                        video_id=video_id,
+                        url=request.url,
+                        title=request.title.strip() or f"YouTube Video ({video_id})",
+                        channel_name=(request.channel or "").strip() or None,
+                        description=(request.description or "").strip() or None,
+                        language_code=request.language_code,
+                    ),
+                    vtt_path=vtt_path,
+                    related_vtt_paths=[vtt_path],
+                )
+                if original_only:
+                    markdown = state.pipeline.original_markdown_builder.build(
+                        download_result, state.pipeline.vtt_converter, allow_other_languages=True,
+                    )
+                    if not markdown:
+                        raise HTTPException(status_code=400, detail="원문으로 저장할 자막 문장이 없습니다.")
+                    filename = f"{video_id}.{language_code}.original.md"
+                    return {"markdown": markdown, "output_name": filename}
+                result = state.pipeline.run_download_result(download_result, state.output_dir, work_dir=Path(workspace))
+            return _serialize_result(result)
         except HTTPException:
             raise
         except AppError as exc:
@@ -158,7 +167,14 @@ def create_app(config: AppConfig | None = None) -> FastAPI:
         except OSError as exc:
             raise HTTPException(status_code=500, detail="브라우저에서 받은 자막을 저장하지 못했습니다.") from exc
 
-        return _serialize_result(result)
+    @app.post("/api/original-vtt")
+    def original_browser_vtt(request: BrowserVttRequest, response: Response) -> dict[str, str | None]:
+        response.headers["Cache-Control"] = "no-store"
+        return run_browser_request(request, original_only=True)
+
+    @app.post("/api/convert-vtt")
+    def convert_browser_vtt(request: BrowserVttRequest) -> dict[str, str | None]:
+        return run_browser_request(request, original_only=False)
 
     @app.get("/downloads/{filename}")
     async def download_file(filename: str) -> FileResponse:
@@ -491,7 +507,9 @@ def _render_page() -> str:
         <input id="youtube-url" type="url" placeholder="https://www.youtube.com/watch?v=..." />
         <button id="submit-button" type="button">정리 시작</button>
       </div>
-      <div id="status" class="status"></div>
+      <p><button id="original-button" type="button">원문 Markdown만 받기</button></p>
+      <div id="status" class="status" role="status" aria-live="polite"></div>
+      <a id="early-original" class="download-link" href="#" hidden>원문 Markdown 다운로드</a>
     </section>
 
     <section id="result-card" class="result-card">
@@ -511,6 +529,9 @@ def _render_page() -> str:
   <script>
     const urlInput = document.getElementById("youtube-url");
     const submitButton = document.getElementById("submit-button");
+    const originalButton = document.getElementById("original-button");
+    const earlyOriginalLink = document.getElementById("early-original");
+    let originalObjectUrl = null;
     const statusNode = document.getElementById("status");
     const resultCard = document.getElementById("result-card");
     const renderedNode = document.getElementById("rendered");
@@ -519,17 +540,46 @@ def _render_page() -> str:
     const downloadLink = document.getElementById("download-link");
     const originalDownloadLink = document.getElementById("original-download-link");
 
-    async function postJson(path, body) {
-      const response = await fetch(path, {
+    async function fetchWithDeadline(url, options, timeoutMs, decode, timeoutMessage) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await fetch(url, { ...options, signal: controller.signal });
+        const data = await decode(response);
+        return { response, data };
+      } catch (error) {
+        if (controller.signal.aborted) throw new Error(timeoutMessage);
+        throw error;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    async function postJson(path, body, timeoutMs) {
+      const { response, data: payload } = await fetchWithDeadline(path, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
-      });
-      const payload = await response.json();
+      }, timeoutMs, async (reply) => {
+        try {
+          return await reply.json();
+        } catch (error) {
+          if (error.name === "AbortError") throw error;
+          throw new Error(`서버가 결과를 반환하지 못했습니다(HTTP ${reply.status}).`);
+        }
+      }, "처리 제한 시간을 넘겼습니다.");
       if (!response.ok) {
-        throw new Error(payload.detail || "요청 처리에 실패했습니다.");
+        throw new Error(typeof payload.detail === "string" ? payload.detail : "요청 처리에 실패했습니다.");
       }
       return payload;
+    }
+
+    function keepOriginal(payload) {
+      if (originalObjectUrl) URL.revokeObjectURL(originalObjectUrl);
+      originalObjectUrl = URL.createObjectURL(new Blob([payload.markdown], { type: "text/markdown;charset=utf-8" }));
+      earlyOriginalLink.href = originalObjectUrl;
+      earlyOriginalLink.download = payload.output_name;
+      earlyOriginalLink.hidden = false;
     }
 
     function extractVideoId(value) {
@@ -573,9 +623,9 @@ def _render_page() -> str:
         gl: "US",
       };
 
-      let response;
+      let response, player;
       try {
-        response = await fetch("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
+        ({ response, data: player } = await fetchWithDeadline("https://www.youtube.com/youtubei/v1/player?prettyPrint=false", {
           method: "POST",
           mode: "cors",
           credentials: "omit",
@@ -583,8 +633,9 @@ def _render_page() -> str:
           referrerPolicy: "no-referrer",
           headers: { "Content-Type": "text/plain;charset=UTF-8" },
           body: JSON.stringify({ context: { client }, videoId }),
-        });
+        }, 30000, (reply) => reply.ok ? reply.json() : null, "YouTube 영상 정보 확인 제한 시간을 넘겼습니다."));
       } catch (error) {
+        if (error.message.includes("제한 시간")) throw error;
         throw new Error("브라우저에서 YouTube 영상 정보를 확인하지 못했습니다. 네트워크 연결을 확인해 주세요.");
       }
 
@@ -592,7 +643,6 @@ def _render_page() -> str:
         throw new Error(`YouTube 영상 정보 요청에 실패했습니다(HTTP ${response.status}).`);
       }
 
-      const player = await response.json();
       const playability = player.playabilityStatus || {};
       if (playability.status !== "OK") {
         const reason = playability.reason || "이 영상을 현재 사용할 수 없습니다.";
@@ -679,16 +729,17 @@ def _render_page() -> str:
     }
 
     async function downloadSubtitleInBrowser(source) {
-      let response;
+      let response, vttText;
       try {
-        response = await fetch(source.subtitle_url, {
+        ({ response, data: vttText } = await fetchWithDeadline(source.subtitle_url, {
           method: "GET",
           mode: "cors",
           credentials: "omit",
           cache: "no-store",
           referrerPolicy: "no-referrer",
-        });
+        }, 30000, (reply) => reply.ok ? reply.text() : null, "YouTube 자막 다운로드 제한 시간을 넘겼습니다."));
       } catch (error) {
+        if (error.message.includes("제한 시간")) throw error;
         throw new Error("브라우저에서 YouTube 자막을 받지 못했습니다. 네트워크 연결을 확인한 뒤 다시 시도해 주세요.");
       }
 
@@ -699,7 +750,6 @@ def _render_page() -> str:
         throw new Error(`YouTube 자막 다운로드에 실패했습니다(HTTP ${response.status}).`);
       }
 
-      const vttText = await response.text();
       if (vttText.length > 6000000) {
         throw new Error("자막 파일이 너무 커서 처리할 수 없습니다.");
       }
@@ -722,7 +772,8 @@ def _render_page() -> str:
       }));
     }
 
-    async function convert() {
+    async function convert(originalOnly = false) {
+      if (submitButton.disabled) return;
       const url = urlInput.value.trim();
       if (!url) {
         statusNode.textContent = "링크를 먼저 입력해 주세요.";
@@ -731,10 +782,12 @@ def _render_page() -> str:
       }
 
       submitButton.disabled = true;
+      originalButton.disabled = true;
       statusNode.textContent = "자막을 가져오고 정리 중입니다. 잠시만 기다려 주세요.";
       statusNode.className = "status";
       resultCard.classList.remove("visible");
       originalDownloadLink.hidden = true;
+      earlyOriginalLink.hidden = true;
 
       try {
         statusNode.textContent = "현재 브라우저에서 영상과 자막 정보를 확인하고 있습니다.";
@@ -743,8 +796,7 @@ def _render_page() -> str:
         statusNode.textContent = "현재 브라우저에서 YouTube 자막을 받고 있습니다.";
         const vttText = await downloadSubtitleInBrowser(source);
 
-        statusNode.textContent = "자막을 한국어로 번역하고 주제별로 정리하고 있습니다.";
-        const payload = await postJson("/api/convert-vtt", {
+        const requestBody = {
           url: source.url,
           video_id: source.video_id,
           title: source.title,
@@ -752,7 +804,24 @@ def _render_page() -> str:
           description: source.description,
           language_code: source.language_code,
           vtt_text: vttText,
-        });
+        };
+
+        statusNode.textContent = "원문 Markdown을 준비하고 있습니다.";
+        try {
+          keepOriginal(await postJson("/api/original-vtt", requestBody, 25000));
+        } catch (error) {
+          if (originalOnly) throw error;
+        }
+        if (originalOnly) {
+          statusNode.textContent = "원문 Markdown이 준비되었습니다.";
+          statusNode.className = "status success";
+          return;
+        }
+
+        statusNode.textContent = earlyOriginalLink.hidden
+          ? "한국어로 번역하고 있습니다."
+          : "원문은 내려받을 수 있습니다. 한국어 번역을 계속합니다.";
+        const payload = await postJson("/api/convert-vtt", requestBody, 320000);
 
         renderedNode.innerHTML = payload.rendered_html;
         rawMarkdownNode.textContent = payload.markdown;
@@ -761,6 +830,7 @@ def _render_page() -> str:
         downloadLink.hidden = false;
         if (payload.original_download_url) {
           originalDownloadLink.href = payload.original_download_url;
+          originalDownloadLink.textContent = earlyOriginalLink.hidden ? "영어 원문 다운로드" : "번역 작업에서 생성한 영어 원문 다운로드";
           originalDownloadLink.hidden = false;
         } else {
           originalDownloadLink.hidden = true;
@@ -771,14 +841,17 @@ def _render_page() -> str:
           : "변환이 완료되었습니다.";
         statusNode.className = "status success";
       } catch (error) {
-        statusNode.textContent = error.message || "변환 중 오류가 발생했습니다.";
+        const reason = error.message || "변환 중 오류가 발생했습니다.";
+        statusNode.textContent = earlyOriginalLink.hidden ? reason : `${reason} 원문은 다운로드할 수 있습니다.`;
         statusNode.className = "status error";
       } finally {
         submitButton.disabled = false;
+        originalButton.disabled = false;
       }
     }
 
-    submitButton.addEventListener("click", convert);
+    submitButton.addEventListener("click", () => convert());
+    originalButton.addEventListener("click", () => convert(true));
     urlInput.addEventListener("keydown", (event) => {
       if (event.key === "Enter") {
         convert();
@@ -819,7 +892,7 @@ def _render_manifest() -> str:
 
 
 def _render_service_worker() -> str:
-    return """const CACHE_NAME = "youtube-translator-v8";
+    return """const CACHE_NAME = "youtube-translator-v9";
 const APP_SHELL = ["/", "/manifest.webmanifest", "/icon.svg"];
 
 self.addEventListener("install", (event) => {

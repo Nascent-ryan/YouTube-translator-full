@@ -27,12 +27,14 @@ class GenerationPipeline:
         download_result = self.subtitle_downloader.download(url, output_dir)
         return self.run_download_result(download_result, output_dir)
 
-    def run_download_result(self, download_result: DownloadResult, output_dir: Path) -> GenerationResult:
+    def run_download_result(
+        self, download_result: DownloadResult, output_dir: Path, *, work_dir: Path | None = None,
+    ) -> GenerationResult:
         warnings: list[str] = []
         conversion_source = download_result
         source = None
         if self.openai_translator and self.openai_translator.is_enabled():
-            translated_result = self.openai_translator.translate(download_result, output_dir, self.vtt_converter)
+            translated_result = self.openai_translator.translate(download_result, work_dir or output_dir, self.vtt_converter)
             if translated_result is None:
                 raise TranslationError("한국어 번역 결과를 생성하지 못했습니다. 다시 시도해 주세요.")
             conversion_source = translated_result.subtitles

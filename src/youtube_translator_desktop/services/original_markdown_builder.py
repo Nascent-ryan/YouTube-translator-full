@@ -10,15 +10,17 @@ from .vtt_converter_v11 import VttConverter
 @dataclass(slots=True)
 class OriginalMarkdownBuilder:
     def build(
-        self, download_result: DownloadResult, converter: VttConverter, source: SourceTranscript | None = None
+        self, download_result: DownloadResult, converter: VttConverter, source: SourceTranscript | None = None,
+        *, allow_other_languages: bool = False,
     ) -> str | None:
         english_vtt = self._find_english_vtt(download_result)
-        if english_vtt is None:
+        original_vtt = english_vtt or (download_result.vtt_path if allow_other_languages else None)
+        if original_vtt is None:
             return None
 
-        aligned = source if source and source.path == english_vtt else None
+        aligned = source if source and source.path == original_vtt else None
         segments = aligned.segments if aligned else converter.merge_segments(
-            converter.parse_segments(english_vtt.read_text(encoding="utf-8"))
+            converter.parse_segments(original_vtt.read_text(encoding="utf-8"))
         )
         if not segments:
             return None
@@ -33,16 +35,18 @@ class OriginalMarkdownBuilder:
         title = metadata.title or f"YouTube Video ({metadata.video_id})"
         participants = participant_metadata(aligned.participants, "Interviewer(s)", "Interviewee(s)") if aligned else ""
 
+        original_title = "English Original" if english_vtt else "Original Captions"
+        transcript_heading = "English Transcript" if english_vtt else "Original Transcript"
         body = "\n\n".join(paragraphs)
-        return f"""# {title} (English Original)
+        return f"""# {title} ({original_title})
 
 ## Video Info
 - Link: {metadata.url}
 - Video ID: {metadata.video_id}
 - Channel: {metadata.channel_name or "Unknown"}{participants}
-- Subtitle File: {english_vtt.name}
+- Subtitle File: {original_vtt.name}
 
-## English Transcript
+## {transcript_heading}
 {body}
 """
 

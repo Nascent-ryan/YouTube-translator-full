@@ -45,7 +45,7 @@ class MarkdownExporter:
         return output_path
 
     def _build_filename(self, title: str, suffix: str = "") -> str:
-        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         slug = SLUG_PATTERN.sub("-", title).strip("-._")
         slug = slug or "youtube-summary"
         normalized_suffix = f"_{suffix}" if suffix else ""
