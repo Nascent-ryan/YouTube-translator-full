@@ -58,12 +58,12 @@ HANGUL_WORD_PATTERN = re.compile(r"[가-힣A-Za-z0-9-]{2,}")
 @dataclass(slots=True)
 class VttConverter(BaseVttConverter):
     def _should_merge_blocks(self, previous: TopicBlock, current: TopicBlock) -> bool:
-        if super()._should_merge_blocks(previous, current):
+        if super(VttConverter, self)._should_merge_blocks(previous, current):
             return True
         return self._is_invalid_title_candidate(current)
 
     def _finalize_title(self, block: TopicBlock, seen_titles: dict[str, int]) -> str:
-        title = super()._finalize_title(block, seen_titles={})
+        title = super(VttConverter, self)._finalize_title(block, seen_titles={})
         if self._is_bad_title(title):
             title = self._stable_fallback_title(block)
         if self._is_bad_title(title):

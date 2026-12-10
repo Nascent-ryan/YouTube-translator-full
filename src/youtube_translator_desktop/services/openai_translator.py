@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
+from time import monotonic
 from dataclasses import dataclass, replace
 from html import escape
 from pathlib import Path
@@ -10,6 +12,10 @@ from .dialogue import INTERVIEW_INSTRUCTIONS, INTERVIEW_SCHEMA, SourceTranscript
 from .errors import TranslationError
 from .subtitle_downloader_v3 import DownloadResult
 from .vtt_converter_v5 import VttConverter, VttSegment
+
+
+# Request-local, even when the web server handles multiple videos concurrently.
+_JOB_STARTED: ContextVar[float | None] = ContextVar("translation_job_started", default=None)
 
 
 TRANSLATION_SCHEMA = {
@@ -51,6 +57,7 @@ class OpenAITranslator:
     max_output_tokens: int = 8000
     max_split_depth: int = 6
     client: Any | None = None
+    job_timeout_seconds: float | None = None
 
     def is_enabled(self) -> bool:
         return bool(self.api_key)
@@ -60,7 +67,15 @@ class OpenAITranslator:
     ) -> TranslationResult | None:
         if not self.is_enabled():
             return None
+        token = _JOB_STARTED.set(monotonic() if self.job_timeout_seconds is not None else None)
+        try:
+            return self._translate(download_result, output_dir, converter)
+        finally:
+            _JOB_STARTED.reset(token)
 
+    def _translate(
+        self, download_result: DownloadResult, output_dir: Path, converter: VttConverter
+    ) -> TranslationResult:
         source_path = self._find_source_vtt(download_result)
         if source_path is None:
             raise TranslationError("한국어로 번역할 자막 파일을 찾지 못했습니다.")
@@ -79,7 +94,7 @@ class OpenAITranslator:
 
     def _classify_dialogue(self, window: dict[str, Any]) -> Any:
         try:
-            response = self._get_client().responses.create(
+            response = self._request_response(optional_attribution=True,
                 model=self.model,
                 input=[
                     {"role": "system", "content": INTERVIEW_INSTRUCTIONS},
@@ -135,8 +150,7 @@ class OpenAITranslator:
         items = [{"id": batch_start + index, "text": text} for index, text in enumerate(batch)]
 
         try:
-            client = self._get_client()
-            response = client.responses.create(
+            response = self._request_response(
                 model=self.model,
                 input=[
                     {"role": "system", "content": self._build_instructions()},
@@ -167,6 +181,19 @@ class OpenAITranslator:
             raise TranslationError("OpenAI 번역 응답에 오류가 포함되었습니다. 다시 시도해 주세요.")
         output_text = self._field(response, "output_text", "") or ""
         return self._parse_translation_response(output_text, batch_start, batch)
+
+    def _request_response(self, *, optional_attribution: bool = False, **kwargs: Any) -> Any:
+        started = _JOB_STARTED.get()
+        if started is None or self.job_timeout_seconds is None:
+            return self._get_client().responses.create(**kwargs)
+
+        elapsed = monotonic() - started
+        budget = min(self.job_timeout_seconds, 45) if optional_attribution else self.job_timeout_seconds
+        remaining = budget - elapsed
+        if remaining <= 0:
+            raise TranslationError("한국어 번역 제한 시간을 넘겼습니다. 원문으로 계속할 수 있습니다.")
+        client = self._get_client()
+        return client.with_options(timeout=min(30.0, remaining), max_retries=0).responses.create(**kwargs)
 
     def _get_client(self) -> Any:
         if self.client is not None:

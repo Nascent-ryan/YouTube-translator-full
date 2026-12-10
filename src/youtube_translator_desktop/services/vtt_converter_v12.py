@@ -85,7 +85,7 @@ class VttConverter(BaseVttConverter):
             if left in lowered_text and right in lowered_text and label not in exclude:
                 return label
 
-        title = super()._stable_fallback_title(block, exclude=exclude)
+        title = super(VttConverter, self)._stable_fallback_title(block, exclude=exclude)
         if title == "추가 논의":
             if "수학" in lowered_text or "증명" in lowered_text:
                 return "수학 증명 접근"
@@ -96,7 +96,7 @@ class VttConverter(BaseVttConverter):
         return title
 
     def _is_bad_title(self, title: str) -> bool:
-        if super()._is_bad_title(title):
+        if super(VttConverter, self)._is_bad_title(title):
             return True
 
         normalized_parts = [part.strip() for part in title.replace("/", " ").split() if part.strip()]

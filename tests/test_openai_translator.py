@@ -169,3 +169,37 @@ def test_pipeline_does_not_fall_back_to_source_text_when_translation_fails() -> 
 
     with pytest.raises(TranslationError, match="번역 실패"):
         pipeline.run_download_result(download_result, work_dir)
+
+
+
+def test_web_job_limits_sdk_request_time_and_disables_hidden_retries(monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    from youtube_translator_desktop.services import openai_translator as module
+    from youtube_translator_desktop.services.errors import TranslationError
+
+    now = [40.0]
+    calls = []
+
+    def with_options(**kwargs):
+        calls.append(kwargs)
+        return SimpleNamespace(responses=SimpleNamespace(create=lambda **payload: payload))
+
+    monkeypatch.setattr(module, "monotonic", lambda: now[0])
+    translator = module.OpenAITranslator(
+        "test", client=SimpleNamespace(with_options=with_options), job_timeout_seconds=60,
+    )
+    token = module._JOB_STARTED.set(0.0)
+    try:
+        assert translator._request_response(optional_attribution=True, model="test") == {"model": "test"}
+        assert calls[-1] == {"timeout": 5.0, "max_retries": 0}
+        now[0] = 50.0
+        with pytest.raises(TranslationError, match="제한 시간"):
+            translator._request_response(optional_attribution=True, model="test")
+        assert translator._request_response(model="test") == {"model": "test"}
+        assert calls[-1] == {"timeout": 10.0, "max_retries": 0}
+        now[0] = 60.0
+        with pytest.raises(TranslationError, match="제한 시간"):
+            translator._request_response(model="test")
+    finally:
+        module._JOB_STARTED.reset(token)
